@@ -562,3 +562,105 @@ npx expo export --platform web
 - Existing dependency advisories remain subject to review before deployment.
 - Detection submission forms are added in Phase 15.
 - Full History and Company screens remain scheduled for Phase 16.
+
+## Detection Module Interfaces — Phase 15
+
+The five detection modules now have working web forms and structured result
+panels. Each form submits through the existing CSRF-protected scan endpoint
+and renders the server's explanation without guessing at the response shape.
+
+### Module forms
+
+| Module | Input | Endpoint |
+|---|---|---|
+| Phishing URL | URL text | /api/web/scan/phishing_url/ |
+| Phishing email | Subject and body | /api/web/scan/phishing_email/ |
+| Network intrusion | CSV upload | /api/web/scan/network_intrusion/ |
+| Malware risk | Windows .exe upload | /api/web/scan/malware_risk/ |
+| Suspicious login | CSV upload | /api/web/scan/suspicious_login/ |
+
+URL and email scans send JSON. Network, malware and login scans send
+multipart/form-data with a file field. The browser never sets Content-Type
+manually for FormData, so the boundary is generated correctly.
+
+### Shared scan infrastructure
+
+- Added a useScan hook that manages pending state, result, error and a
+  double-submission guard.
+- Added a fresh CSRF token before every scan submission.
+- Used a 60-second timeout for scans, longer than the 8-second default for
+  other requests.
+- Did not automatically retry failed submissions, because a timed-out scan may
+  still have been saved.
+- Re-checked the session after a 401 or 403, so an expired session returns the
+  user to the login screen.
+- Added a shared ResultPanel that reads the server's explanation defensively,
+  type-checking every field before display.
+
+### Result panels
+
+Each module has a tailored detail section:
+
+- Phishing URL: suspicious signals and a note that the URL was never visited.
+- Phishing email: top phishing and legitimate terms, link count, and a note
+  that links were counted but never opened.
+- Network intrusion: flow summary, attack/benign counts, skipped rows,
+  ignored columns, highest flow score, and unusual features.
+- Malware risk: file name, SHA-256, size, static facts, rule signals, and
+  global model importance by feature group.
+- Suspicious login: event counts, scored logons, flagged count, and the most
+  unusual logins with reasons.
+
+All panels show the model score, score note, input summary, model version,
+processing time, scan ID, and the standard disclaimer.
+
+### File upload limits
+
+| Module | Extension | Size limit | Row/event limit |
+|---|---|---|---|
+| Network intrusion | .csv | 10 MB | 20,000 flows |
+| Malware risk | .exe | 10 MB | n/a |
+| Suspicious login | .csv | 10 MB | 20,000 events |
+
+The browser checks the extension and size for convenience. The server's own
+validation remains authoritative.
+
+### Web-only uploads
+
+File uploads are supported in the web version only. On native, the form shows
+a message that uploads aren't supported yet, rather than failing silently.
+This is because expo-document-picker's native upload path is untested in this
+phase.
+
+### Verification
+
+The owner ran a full browser test matrix across all five modules:
+
+- Phishing URL: phishing URL scored 0.9675 (critical), benign URL 0.1373
+  (low), invalid input rejected.
+- Phishing email: phishing email scored 0.9846 (critical), benign email
+  0.0001 (low), short body rejected client-side.
+- Network intrusion: sample_flows.csv scored 1.0 (critical, 100/200 flows),
+  login CSV correctly rejected for missing flow columns.
+- Malware risk: notepad.exe scored 0.0020 (benign, low), rustdesk.exe scored
+  0.0604 (benign, low), non-.exe correctly rejected.
+- Suspicious login: sample_logins.csv scored 0.9988 (high, 1/199 logons),
+  flow CSV correctly rejected for missing login fields.
+
+Cross-module CSV rejections confirmed that server-side validation and the
+multipart upload path work correctly.
+
+### Fix applied during testing
+
+The email form's short-body test revealed that the previous result panel
+stayed visible after a validation failure. Fixed by calling reset()
+unconditionally at the start of submit in all three forms, so the old result
+and error are cleared before showing a new message.
+
+### Limitations
+
+- Native-device upload behavior is unverified.
+- No frontend automated test suite for the scan forms was added in this phase.
+- The result panel reads explanation keys defensively; a wrong key shows
+  "n/a" or an empty section rather than crashing.
+- Full History and Company screens remain scheduled for Phase 16.

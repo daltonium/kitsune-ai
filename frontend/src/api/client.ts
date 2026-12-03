@@ -1,4 +1,7 @@
-const TIMEOUT_MS = 8000;
+import type { ModuleKey } from "../constants/modules";
+
+const DEFAULT_TIMEOUT_MS = 8000;
+const SCAN_TIMEOUT_MS = 60000;
 
 export const API_URL = (
   process.env.EXPO_PUBLIC_API_URL || "http://localhost:8000"
@@ -20,23 +23,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function request<T>(
-  path: string,
-  method = "GET",
-  payload?: unknown,
-  csrfToken?: string
-): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+type Options = {
+  method?: string;
+  json?: unknown;
+  form?: FormData;
+  csrf?: string;
+  timeoutMs?: number;
+};
 
-  const headers: Record<string, string> = {
-    Accept: "application/json",
-  };
-  if (payload !== undefined) {
+async function request<T>(path: string, options: Options = {}): Promise<T> {
+  const method = options.method ?? "GET";
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  );
+
+  // Never set Content-Type for FormData: the browser adds the boundary.
+  const headers: Record<string, string> = { Accept: "application/json" };
+  let body: BodyInit | undefined;
+  if (options.form !== undefined) {
+    body = options.form;
+  } else if (options.json !== undefined) {
     headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.json);
   }
-  if (csrfToken) {
-    headers["X-CSRFToken"] = csrfToken;
+  if (options.csrf) {
+    headers["X-CSRFToken"] = options.csrf;
   }
 
   try {
@@ -45,18 +58,19 @@ async function request<T>(
       credentials: "include",
       headers,
       signal: controller.signal,
-      body: payload === undefined ? undefined : JSON.stringify(payload),
+      body,
     });
 
-    let body: unknown = null;
+    let parsed: unknown = null;
     try {
-      body = await response.json();
+      parsed = await response.json();
     } catch {
       // Django middleware can return HTML for CSRF failures.
     }
 
     if (!response.ok) {
-      const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+      const error =
+        isRecord(parsed) && isRecord(parsed.error) ? parsed.error : null;
 
       let message =
         typeof error?.message === "string"
@@ -65,7 +79,7 @@ async function request<T>(
 
       if (!error && response.status === 403) {
         message =
-          "Access was denied. Refresh the page and check your session or CSRF settings.";
+          "Access was denied. Your session may have expired; refresh and sign in again.";
       }
       if (response.status === 429) {
         message = "Too many requests. Wait before trying again.";
@@ -79,14 +93,16 @@ async function request<T>(
       );
     }
 
-    return body as T;
+    return parsed as T;
   } catch (error) {
     if (error instanceof ApiError) {
       throw error;
     }
     if (error instanceof Error && error.name === "AbortError") {
       throw new ApiError(
-        "The server did not respond in time.",
+        method === "GET"
+          ? "The server did not respond in time."
+          : "The server did not respond in time. The request may still have completed, so check your history before trying again.",
         null,
         "timeout"
       );
@@ -103,9 +119,17 @@ async function request<T>(
 
 type CSRFResponse = { csrf_token: string };
 
+async function csrfToken(): Promise<string> {
+  const result = await request<CSRFResponse>("/api/auth/csrf/");
+  return result.csrf_token;
+}
+
 async function csrfPost<T>(path: string, payload: unknown): Promise<T> {
-  const { csrf_token } = await request<CSRFResponse>("/api/auth/csrf/");
-  return request<T>(path, "POST", payload, csrf_token);
+  return request<T>(path, {
+    method: "POST",
+    json: payload,
+    csrf: await csrfToken(),
+  });
 }
 
 export type User = {
@@ -115,10 +139,7 @@ export type User = {
   role: "user" | "company";
 };
 
-type AuthResponse = {
-  user: User;
-  csrf_token: string;
-};
+type AuthResponse = { user: User; csrf_token: string };
 
 export type Registration = {
   username: string;
@@ -127,8 +148,7 @@ export type Registration = {
   password_confirm: string;
 };
 
-export const getMe = () =>
-  request<{ user: User }>("/api/auth/me/");
+export const getMe = () => request<{ user: User }>("/api/auth/me/");
 
 export const loginUser = (username: string, password: string) =>
   csrfPost<AuthResponse>("/api/auth/login/", { username, password });
@@ -137,10 +157,7 @@ export const registerUser = (data: Registration) =>
   csrfPost<AuthResponse>("/api/auth/register/", data);
 
 export const logoutUser = () =>
-  csrfPost<{ message: string; csrf_token: string }>(
-    "/api/auth/logout/",
-    {}
-  );
+  csrfPost<{ message: string; csrf_token: string }>("/api/auth/logout/", {});
 
 export type AlertSummary = {
   id: number;
@@ -175,3 +192,50 @@ export const getDashboard = () =>
 
 export const getHealth = () =>
   request<{ status: string; service: string }>("/api/health/");
+
+export type ScanResult = {
+  scan_id: string;
+  module: string;
+  prediction: string;
+  risk_level: string;
+  score: number | null;
+  explanation: Record<string, unknown>;
+  model_version: string;
+  latency_ms: number | null;
+  input_summary: string;
+  source: string;
+  created_at: string;
+  disclaimer: string;
+};
+
+export async function scanJson(
+  module: ModuleKey,
+  payload: Record<string, string>
+): Promise<ScanResult> {
+  return request<ScanResult>(`/api/web/scan/${module}/`, {
+    method: "POST",
+    json: payload,
+    csrf: await csrfToken(),
+    timeoutMs: SCAN_TIMEOUT_MS,
+  });
+}
+
+type FormWithFilename = {
+  append(name: string, value: Blob, filename?: string): void;
+};
+
+export async function scanFile(
+  module: ModuleKey,
+  field: string,
+  file: Blob,
+  filename: string
+): Promise<ScanResult> {
+  const form = new FormData();
+  (form as unknown as FormWithFilename).append(field, file, filename);
+  return request<ScanResult>(`/api/web/scan/${module}/`, {
+    method: "POST",
+    form,
+    csrf: await csrfToken(),
+    timeoutMs: SCAN_TIMEOUT_MS,
+  });
+}
