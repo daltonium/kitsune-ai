@@ -664,3 +664,92 @@ and error are cleared before showing a new message.
 - The result panel reads explanation keys defensively; a wrong key shows
   "n/a" or an empty section rather than crashing.
 - Full History and Company screens remain scheduled for Phase 16.
+
+## History, Alerts & Company Portal — Phase 16
+
+The web frontend now includes a scan history with alerts and a company portal.
+No backend changes were needed: the interfaces use the existing owner-scoped
+endpoints from Phases 9 and 10.
+
+### Scan history
+
+- Lists the signed-in user's scans, newest first, 20 per page.
+- Filters by module and by risk level.
+- "Load more" follows the server's pagination.
+- Each scan expands to show its input summary, model version, source,
+  processing time and disclaimer.
+- Other users' scans are never returned, because the backend scopes every
+  query to the owner.
+
+### Alerts
+
+- Unread alerts appear above the history list.
+- Marking an alert as read uses a CSRF-protected PATCH that can change only
+  the is_read field.
+
+### Company portal
+
+- Company registration (name, contact email, optional website that must start
+  with http:// or https://). Server validation messages are shown per field.
+- Subscription view with plan, status, billing mode, period and quota.
+- Plan changes keep the billing period, so quota usage cannot be reset by
+  switching plans.
+- API key management: create, list and revoke. The raw key is shown once
+  after creation and is not retrievable afterwards.
+- Usage for the last 30 days. Payments are simulated (dummy provider).
+
+### Verification
+
+Browser checks passed for: history listing, module and risk filters, load
+more, scan detail, unread alerts and mark-as-read, company registration,
+key creation with one-time display, key revocation, and usage.
+
+Bugs found and fixed during testing:
+- Filters applied one click late because the handler read stale state. The
+  new filter values are now passed explicitly.
+- The markAlertRead helper was missing async.
+- Registration showed only "Invalid input." The screen now shows the server's
+  field messages and checks the website scheme before sending.
+
+### Deployment checklist
+
+Not yet performed. This lists what must be reviewed before any public
+deployment.
+
+- [ ] DEBUG is off and DJANGO_SECRET_KEY is a unique value set in the
+      environment, never committed.
+- [ ] DJANGO_ALLOWED_HOSTS lists only the real domain(s).
+- [ ] API_KEY_PEPPER is set to a long random value and kept secret. Changing
+      it invalidates every existing API key.
+- [ ] DATABASE_URL uses the Supabase pooler with sslmode=require.
+- [ ] CORS origins list only the real frontend origin. Allowing all origins
+      must remain a development-only setting.
+- [ ] CSRF trusted origins list only the real frontend origin.
+- [ ] Browser and API traffic is served over HTTPS, with secure session and
+      CSRF cookies. Review SameSite if the frontend and API use different
+      sites.
+- [ ] EXPO_PUBLIC_API_URL points at the production API. Never place secrets
+      or API keys in frontend environment variables.
+- [ ] Run python manage.py check --deploy against the production settings.
+- [ ] Re-run the Supabase row-level-security SQL after any new migration.
+- [ ] Add request-size limits at the web server, since Django's checks only
+      run after the body has arrived.
+- [ ] Configure a shared cache for rate and auth throttling when running more
+      than one process, and review client-IP handling behind a proxy.
+- [ ] Replace the dummy payment provider before charging anyone.
+- [ ] Review npm audit findings (3 moderate, in Expo build tooling) and the
+      Python dependency list. Pin and update requirements.txt.
+
+### Known limitations
+
+- Model results are weak in several areas (see the module sections):
+  phishing URL and suspicious login are experimental, and network intrusion is
+  weak on unseen attack families.
+- File uploads work in the web version only. Native sessions and uploads are
+  untested.
+- The company Usage panel prints the server's report as raw text.
+- Email uniqueness is checked in application code, not by a database
+  constraint.
+- No automated frontend test suite exists. Frontend behavior was verified
+  manually in the browser.
+- Quota checks are not atomic under concurrent requests.

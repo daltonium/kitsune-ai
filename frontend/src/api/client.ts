@@ -239,3 +239,147 @@ export async function scanFile(
     timeoutMs: SCAN_TIMEOUT_MS,
   });
 }
+
+
+// ---- History & Alerts ----
+
+export type Paginated<T> = {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  results: T[];
+};
+
+export type ScanHistoryItem = ScanResult;
+
+export type HistoryFilters = {
+  module?: string;
+  risk_level?: string;
+  source?: string;
+  date_from?: string;
+  date_to?: string;
+};
+
+function buildQuery(params: Record<string, string | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value) search.set(key, value);
+  }
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
+export const getHistory = (filters: HistoryFilters = {}, page = 1) =>
+  request<Paginated<ScanHistoryItem>>(
+    `/api/web/history/${buildQuery({ ...filters, page: String(page) })}`
+  );
+
+export const getScanDetail = (scanId: string) =>
+  request<ScanHistoryItem>(`/api/web/history/${scanId}/`);
+
+export const getAlerts = (filters: { severity?: string; is_read?: string } = {}, page = 1) =>
+  request<Paginated<AlertSummary>>(
+    `/api/web/alerts/${buildQuery({ ...filters, page: String(page) })}`
+  );
+
+export const markAlertRead = async (alertId: number, isRead: boolean) =>
+  request<AlertSummary>(`/api/web/alerts/${alertId}/`, {
+    method: "PATCH",
+    json: { is_read: isRead },
+    csrf: await csrfToken(),
+  });
+
+// ---- Company portal ----
+
+export type Plan = {
+  slug: string;
+  name: string;
+  monthly_quota: number;
+  rate_limit_per_minute: number;
+  price_inr: number;
+  allow_pay_as_you_go: boolean;
+  overage_price_inr: number;
+};
+
+export type Subscription = {
+  status: string;
+  billing_mode: string;
+  payment_provider: string;
+  current_period_start: string;
+  current_period_end: string;
+  plan: Plan;
+};
+
+export type Company = {
+  company_name: string;
+  contact_email: string;
+  website: string;
+  is_active: boolean;
+  created_at: string;
+};
+
+export type CompanyResponse = {
+  company: Company;
+  subscription: Subscription | null;
+  active_keys: number;
+};
+
+export type ApiKey = {
+  id: number;
+  name: string;
+  prefix: string;
+  status: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+};
+
+export type KeyCreateResponse = {
+  key: ApiKey;
+  api_key: string;
+  warning: string;
+};
+
+export type UsageReport = {
+  subscription: Subscription | null;
+  note: string;
+  [key: string]: unknown;
+};
+
+export const getCompany = () =>
+  request<CompanyResponse>("/api/web/company/");
+
+export const getPlans = () =>
+  request<Plan[]>("/api/web/company/plans/");
+
+export const registerCompany = (data: {
+  company_name: string;
+  contact_email: string;
+  website?: string;
+}) =>
+  csrfPost<{ company: Company; subscription: Subscription | null }>(
+    "/api/web/company/register/",
+    data
+  );
+
+export const changeSubscription = (plan: string, billingMode: string) =>
+  csrfPost<{ subscription: Subscription; note: string }>(
+    "/api/web/company/subscription/",
+    { plan, billing_mode: billingMode }
+  );
+
+export const getKeys = () =>
+  request<ApiKey[]>("/api/web/company/keys/");
+
+export const createKey = (name: string, expiresInDays?: number) =>
+  csrfPost<KeyCreateResponse>("/api/web/company/keys/", {
+    name,
+    ...(expiresInDays ? { expires_in_days: expiresInDays } : {}),
+  });
+
+export const revokeKey = (keyId: number) =>
+  csrfPost<ApiKey>(`/api/web/company/keys/${keyId}/revoke/`, {});
+
+export const getUsage = (days = 30) =>
+  request<UsageReport>(`/api/web/company/usage/?days=${days}`);
